@@ -18,7 +18,7 @@ on:
         description: "iOS version of the IPSW the device tree /product node is taken from"
         default: "16.7.16"
       panel:
-        description: "Phone this image is flashed to. j6lte is the Galaxy J6 (720x1480 scanout). Needs an A5XELTE kernel that includes patch 0313."
+        description: "Phone this image is flashed to. j6lte is the Galaxy J6 (720x1480). The default command line is replaced with the J7 Prime line (j7hw=1 j7gpu=7, USERDATA root) plus a5touchprobe=0. Geometry needs an A5XELTE kernel that includes patch 0313."
         type: choice
         options: [j7prime, j6lte]
         default: j7prime
@@ -109,7 +109,23 @@ jobs:
           assert fb.prop('stride') and struct.unpack('<I', fb.prop('stride'))[0] == got[0] * 4
           print(f'adt panel {got[0]}x{got[1]} stride {got[2]}, canvas {canvas[0]}x{canvas[1]}')
           PY
-          python3 tools/mkpayload.py kernel/kernel.development.a5xelte out/j7prime.adt out/payload.bin --cmdline "${{ inputs.cmdline }}"
+          cmdline="${{ inputs.cmdline }}"
+          # The J7 Prime image that already reached the Apple logo on a J6 used the
+          # long command line below, including j7hw=1. That flag returns before the
+          # Exynos 7580 CMU_MIF+0x900 read (esr 0x96000210 on the J6). The workflow
+          # default is the short line, so a j6lte image substitutes the J7 line.
+          # a5touchprobe=0 keeps that read off if j7hw is later removed.
+          if [ "$panel" = "j6lte" ]; then
+            if [ "$cmdline" = "debug=0xc serial=3 cpus=8 keepsyms=1 -noprogress" ]; then
+              cmdline="debug=0xc serial=3 cpus=8 keepsyms=1 -enable_kprintf_spam -noprogress j7hw=1 j7gpu=7 sweetenv=backboardd:DYLD_INSERT_LIBRARIES=/usr/lib/sweetgl.dylib rd=emmcroot0 emmcroot=USERDATA emmcwrite=1 a5log=1 rootrw=1 a5fb_noconsole=1 cs_enforcement_disable=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 -wdt_no_pmu wdt_test=no_user_checkin"
+            fi
+            case " $cmdline " in
+              *" a5touchprobe="*) ;;
+              *) cmdline="$cmdline a5touchprobe=0" ;;
+            esac
+          fi
+          echo "boot-args: $cmdline"
+          python3 tools/mkpayload.py kernel/kernel.development.a5xelte out/j7prime.adt out/payload.bin --cmdline "$cmdline"
           python3 tools/mkembeddedkernel.py shim/j7prime/outxnu/Image out/payload.bin out/embedded-kernel.Image
           python3 tools/mkdtbh.py -o out/dt.img device/on7xelte.dtb
           if [ "$panel" = "j6lte" ]; then img=out/j6-xnu-boot.img; tag=j6xnu; else img=out/j7-xnu-boot.img; tag=j7xnu; fi

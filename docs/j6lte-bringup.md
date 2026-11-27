@@ -47,6 +47,20 @@ The early assembly console in the kernel still paints with the compiled 1080 str
 the framebuffer console and `AppleCLCD` take over. The loader text (`J6LTE XNU LOADER`)
 uses 720×1480.
 
+## Panic after the logo
+
+The J7 image draws the Apple logo, then panics. The fault is a kernel data abort:
+
+- `esr 0x96000210`: synchronous external abort on a read (same class as the J7 PMU hole)
+- `far` = a device mapping + `0x900`
+- the saved registers hold five consecutive device pages, and `x8` is `0x10431000`
+
+That is `a5xelte_touch_probe()`. It is the A5 (Exynos 7580) pin dump, on by default, and it reads CMU_MIF at physical `0x10430000` offset `0x900`. The J6 bootloader leaves that page as a hole. The line `handshake structure not initialized` is the panic printer complaining that S-Boot did not fill Apple's debug handshake. It is not the abort.
+
+The J7 Prime image that reached the logo on this phone used `j7hw=1` (with `j7gpu=7` and `rd=emmcroot0 emmcroot=USERDATA emmcwrite=1`). `j7hw=1` returns before the CMU read, so that image did not take this abort. The abort matches a boot whose arguments left `j7hw` unset, which is the short command line the workflow used to default to.
+
+A `panel=j6lte` image now carries the J7 Prime command line and adds `a5touchprobe=0`, so the read stays off even if `j7hw` is removed. `emmcroot=USERDATA` selects the GPT partition by name and writes only inside it, the same as on the J7 Prime. Patch `0314` also leaves the probe off when the device tree says `samsung,exynos7870`, unless `a5touchprobe=1` is set. The kernel that already reached the logo honors both boot arguments, so this panic does not need a new kernel. The unstretched logo still needs patch `0313` in the kernel. `j7hw=1` still starts the J7 Prime touch driver; this phone's controller is a different part, and that driver stops when the controller does not answer.
+
 ## Not this step
 
 The J6 touch controller is a Zinitix BT532 (720×1480), not the J7 Prime part. Patch `0313`

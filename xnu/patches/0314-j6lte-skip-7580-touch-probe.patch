@@ -1,0 +1,90 @@
+From: j6lte panic
+Subject: j6lte: do not read the Exynos 7580 CMU from the 7870 kernel
+
+a5xelte_touch_probe() is on by default. After the Apple logo it maps the
+A510F's CMU_MIF at 0x10430000 and reads +0x900. On the J6 that page is a
+hole: synchronous external abort, esr 0x96000210, far = the mapping + 0x900
+(the same ESR the J7 PMU sweep hit). The faulting registers hold the five
+pages this function maps, and x8 is 0x10431000 (that physical page plus its
+0x1000 size).
+
+The J7 Prime happens to answer the read, but the dump is the A5 pin probe,
+not the J7 touch path (that one is j7hw=1 and returns first). On any ADT
+whose root compatible contains samsung,exynos7870 the probe now stays off
+unless the boot-args contain a5touchprobe=1. The A5's own ADT says
+samsung,exynos7580, so its probe is unchanged.
+
+diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
+--- a/bsd/dev/a5xelte_touch.c
++++ b/bsd/dev/a5xelte_touch.c
+@@ -20,5 +20,6 @@
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+@@ -1229,8 +1230,49 @@ j7prime_touch_start(void)
+ 		printf("J7 TOUCH: thread start failed\n");
+ 	}
+ }
+ 
+ 
++/*
++ * Root "compatible" is a list of C strings. The J7 Prime and J6 ADTs both
++ * carry samsung,exynos7870; the A5 carries samsung,exynos7580.
++ */
++static int
++a5touch_on_7870(void)
++{
++	DTEntry root = NULL;
++	char const *compat = NULL;
++	unsigned int size = 0;
++	unsigned int i = 0;
++	static char const mark[] = "samsung,exynos7870";
++
++	if (SecureDTLookupEntry(NULL, NULL, &root) != kSuccess || root == NULL) {
++		return 0;
++	}
++	if (SecureDTGetProperty(root, "compatible", (void const **)&compat, &size) != kSuccess ||
++	    compat == NULL) {
++		return 0;
++	}
++	while (i < size) {
++		unsigned int n = 0;
++		unsigned int k;
++		while (i + n < size && compat[i + n] != '\0') {
++			n++;
++		}
++		if (n == sizeof(mark) - 1) {
++			for (k = 0; k < n; k++) {
++				if (compat[i + k] != mark[k]) {
++					break;
++				}
++			}
++			if (k == n) {
++				return 1;
++			}
++		}
++		i += n + 1;
++	}
++	return 0;
++}
++
+ void
+ a5xelte_touch_probe(void)
+ {
+@@ -1246,7 +1287,12 @@ a5xelte_touch_probe(void)
+ 			return;
+ 		}
+ 	}
+-	(void)PE_parse_boot_argn("a5touchprobe", &enabled, sizeof(enabled));
++	if (!PE_parse_boot_argn("a5touchprobe", &enabled, sizeof(enabled)) &&
++	    a5touch_on_7870()) {
++		/* 0x10430000+0x900 aborts on the J6. a5touchprobe=1 still runs it. */
++		enabled = 0;
++		printf("A5XELTE TOUCH: skipped 7580 CMU probe on exynos7870\n");
++	}
+ 	(void)PE_parse_boot_argn("a5touchlog", &log_contacts, sizeof(log_contacts));
+ 	if (!enabled) {
+ 		return;
