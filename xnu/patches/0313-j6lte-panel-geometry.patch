@@ -1,0 +1,149 @@
+From: j6lte display
+Subject: j6lte: take the scanout size from the ADT
+
+The J7 Prime constants (1080x1920, stride 4320) are what AppleCLCD copies
+into. On the Galaxy J6, S-Boot keeps scanning 720x1480 with 2880-byte rows
+at the same 0x67000000. A 4320-byte row read back 2880 bytes at a time
+shears the frame: lines across the panel, a stretched Apple logo, and that
+logo a second time where the next row starts inside the previous one.
+
+a5xelte-fbcon is the scanout. disp0 canvas-width/height stays the iPhone 8
+Plus frame (1080x1920). present() already crops with fOffX/fOffY, so the
+panel shows the center of that frame one pixel to one pixel. The J7 Prime
+ADT has the same numbers for both, so its offsets stay 0.
+
+The early assembly console still uses the compiled 1080 stride and is
+replaced once this path presents.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -54,6 +54,11 @@
+ #include <pexpert/pexpert.h>
+ #include <pexpert/arm64/board_config.h>
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++extern "C" {
++#include <pexpert/device_tree.h>
++}
++#endif
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+ #include <sys/proc.h>
+ 
+@@ -128,5 +133,82 @@
+ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+ 
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++/*
++ * S-Boot's scanout. The compiled 1080x1920 fallback is the J7 Prime.
++ * J6 publishes 720x1480 stride 2880 in a5xelte-fbcon; disp0's canvas is the
++ * iPhone frame copied through fOffX/fOffY. Invalid nodes leave the fallback.
++ */
++extern "C" void
++a5xelte_panel_from_adt(uint32_t *width, uint32_t *height, uint32_t *rowbytes,
++	uint64_t *phys, uint32_t *logical_w, uint32_t *logical_h)
++{
++	DTEntry entry;
++	uint64_t const *reg;
++	uint32_t const *val;
++	unsigned int size;
++	uint32_t w, h, stride;
++	uint64_t pa, bytes;
++	static int logged;
++
++	if (width == NULL || height == NULL) {
++		return;
++	}
++	w = *width;
++	h = *height;
++	stride = rowbytes != NULL ? *rowbytes : w * 4;
++	if (SecureDTFindEntry("name", "a5xelte-fbcon", &entry) != 0 ||
++		SecureDTGetProperty(entry, "reg", (void const **)&reg, &size) != 0 ||
++		size < 16) {
++		return;
++	}
++	if (SecureDTGetProperty(entry, "width", (void const **)&val, &size) == 0 && size >= 4) {
++		w = val[0];
++	}
++	if (SecureDTGetProperty(entry, "height", (void const **)&val, &size) == 0 && size >= 4) {
++		h = val[0];
++	}
++	if (SecureDTGetProperty(entry, "stride", (void const **)&val, &size) == 0 && size >= 4) {
++		stride = val[0];
++	}
++	pa = reg[0];
++	bytes = reg[1];
++	if (w < 16 || h < 16 || w > 4096 || h > 4096 || stride < w * 4 ||
++		stride > 65536 || pa == 0 || bytes < (uint64_t)stride * h) {
++		return;
++	}
++	*width = w;
++	*height = h;
++	if (rowbytes != NULL) {
++		*rowbytes = stride;
++	}
++	if (phys != NULL) {
++		*phys = pa;
++	}
++	if (logical_w != NULL && logical_h != NULL &&
++		SecureDTFindEntry("name", "disp0", &entry) == 0) {
++		uint32_t cw = 0, ch = 0;
++		if (SecureDTGetProperty(entry, "canvas-width", (void const **)&val, &size) == 0 &&
++			size >= 4) {
++			cw = val[0];
++		}
++		if (SecureDTGetProperty(entry, "canvas-height", (void const **)&val, &size) == 0 &&
++			size >= 4) {
++			ch = val[0];
++		}
++		if (cw >= w && ch >= h && cw <= 4096 && ch <= 4096) {
++			*logical_w = cw;
++			*logical_h = ch;
++		}
++	}
++	if (!logged) {
++		logged = 1;
++		IOLog("A5XELTE FB: scanout %ux%u stride %u at 0x%llx, presented %ux%u\n",
++			w, h, stride, pa,
++			logical_w != NULL ? *logical_w : w,
++			logical_h != NULL ? *logical_h : h);
++	}
++}
++#endif
+ bool
+ AppleCLCD::start(IOService *provider)
+ {
+@@ -196,6 +272,10 @@ AppleCLCD::start(IOService *provider)
+ 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+ 	fLogicalW = fWidth;
+ 	fLogicalH = fHeight;
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++	a5xelte_panel_from_adt(&fWidth, &fHeight, &fRowBytes, &fPhys,
++		&fLogicalW, &fLogicalH);
++#endif
+ #if defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	/* iPhone X userland on the 1440x2560 panel: its 1125x2436 canvas is
+ 	 * shown centered (fOffX/fOffY are negative), unscaled. */
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -449,6 +449,17 @@ SweetHIDTouch::start(IOService *provider)
+ #elif defined(ARM64_BOARD_CONFIG_A5XELTE)
+-	fPanelW = fLogicalW = 1080;
+-	fPanelH = fLogicalH = 1920;
++	/* Same ADT nodes as AppleCLCD, so a 720-wide digitizer lines up with
++	 * the center of the 1080x1920 canvas. J7 Prime's node is 1080x1920. */
++	{
++		extern "C" void a5xelte_panel_from_adt(uint32_t *width, uint32_t *height,
++			uint32_t *rowbytes, uint64_t *phys, uint32_t *logical_w,
++			uint32_t *logical_h);
++		uint32_t pw = 1080, ph = 1920, lw = 1080, lh = 1920;
++		a5xelte_panel_from_adt(&pw, &ph, NULL, NULL, &lw, &lh);
++		fPanelW = (int)pw;
++		fPanelH = (int)ph;
++		fLogicalW = (int)lw;
++		fLogicalH = (int)lh;
++	}
+ #else
+ 	fPanelW = 1080;
+ 	fPanelH = 2400;

@@ -1,0 +1,87 @@
+# Galaxy J7 Prime (SM-G610F, Exynos 7870) on the A5XELTE XNU
+
+The J7 Prime reuses the A5XELTE kernel configuration (4 KiB pages, Cortex-A53, GICv2): only the device
+tree (tools/mkadt_j7prime.py) and the S-Boot loader (shim/j7prime/) are new.
+
+Measured on the phone with a probe (hand-off facts):
+- S-Boot runs the BOOT "kernel" at 0x40080000, EL1, MMU off, x0 = device tree at 0x48000000
+- the ramdisk (our payload) lands at 0x43000000
+- CPU Cortex-A53 r0p4, ID_AA64MMFR0_EL1 = 0x1122: no 16 KiB pages, 4 KiB fine; CNTFRQ_EL0 reads 0 (26 MHz)
+- GICv2 at 0x104e1000 / 0x104e2000; eMMC at 0x13540000; scanout 0x67000000, 1080x1920, stride 4320,
+  and CPU writes to it reach the panel directly (no DECON handoff, unlike the A5)
+
+## Build order
+1. Actions > xnu > Run workflow: branch herolte, machine_config = A5XELTE. Wait for it to finish.
+2. Take the number from that run's URL (.../actions/runs/NUMBER).
+3. Actions > j7-boot > Run workflow: kernel_run_id = NUMBER. Download the artifact j7-xnu-boot.
+4. Flash j7-xnu-boot.img to BOOT (TWRP Install Image, or dd to /dev/block/mmcblk0p10).
+
+First boot expectation: the Samsung logo, then "J7 PRIME XNU LOADER / PAYLOAD READY / STARTING XNU", then
+the kernel's own early text blocks. The loader log page (marker J7XNU001) is at 0x47041000, inside the
+sec_avc_log reserved area (readable in TWRP, unverified).
+The first milestone uses the in-memory root (rd=md0); no partition is touched.
+
+## Wiping Android later (only when the root partition step comes)
+Safe to erase and reuse: SYSTEM (p21), VENDOR (p22), CACHE (p23), USERDATA (p25).
+Do NOT touch: BOTA0/BOTA1 (S-Boot itself), PARAM, EFS (p3), CPEFS (p4), m9kefs1-3 (p5-7), PERSISTENT (p17),
+PERSDATA (p18), STEADY (p19), RADIO, CARRIER, RECOVERY (TWRP). EFS and the modem partitions hold the IMEI
+and radio calibration: back them up first, from TWRP:
+  for p in 3 4 5 6 7 9 17 18 19; do dd if=/dev/block/mmcblk0p$p of=/sdcard/mmcblk0p$p.img; done
+and copy them to the PC with adb pull. The stock firmware (Odin) can always bring Android back.
+
+## Cores and eMMC speed (patches 0304, 0305)
+The A5XELTE kernel used to be capped at ONE CPU (SWEET_SMP_MAX_CPUS 1, SweetCPU panic unless num_cpus == 1), and
+the boot args had cpus=1. 0304 shares the S7's working PSCI CPU_ON + GICv2 SGI bring-up (0208/0218/0219) with
+this board; the ADT (mkadt_j7prime.py) describes one XNU cluster of 8 (MPIDR 0..3, 0x100..0x103).
+Test order, one flash each: `cpus=4` (boot cluster; known to start on this SoC family), then `cpus=8`.
+Expected log lines: `A5XELTE CPU: cpu=N mpidr=0x... came alive; SGI1 OK`, `8/8 CPUs initialized`, and the
+timer test / vct_lag lines (lag should be < 1 ms and timers must wake on all 8). If cpu4..7 time out, PSCI for
+the second cluster (CPU_ON target 0x100..) is the suspect: report the `CPU_ON rc=` lines.
+0305 adds multi-block eMMC reads, off unless the boot args contain `emmcfast=1`; try it after cores work.
+Do not expect miracles from either: the UI is still software-rendered on the CPU (no GPU), so cores help most.
+
+## GPU bring-up stages (boot-arg j7gpu=N, Mali-T830 MP1)
+1 publish resources only; 2 also read PMU G3D status + CMU+000; 3 also read GPU_ID and the Midgard identity
+registers (confirmed on hardware: GPU_ID 08300010, 3 job slots, 8 address spaces, shader/tiler/L2 mask 1);
+4 (0308, passed on hardware with cpus=8) also soft-reset the GPU and power-cycle L2/shader/tiler, no memory or jobs;
+5 (0309, passed on hardware) also runs one WRITE_VALUE job on JS1 through a private page table (the A5's test);
+6 (0310) runs the real job manager's selftest: page-table pool, BOs at kernel-chosen GPU VAs, chained jobs across BOs,
+free/re-create at the same VA (TLB flush), a deliberate MMU fault + reset. Look for `job manager selftest PASSED` (passed on hardware).
+7 (0311) keeps the GPU powered and serves it to user space through the J7MaliUserClient IOUserClient (selectors: 0 map,
+1 unmap, 2 submit, 3 wait, 4 info, 5 log) and first drives it from a kernel-side client (kernel_task) at boot:
+look for `client selftest PASSED`. Drop 0311 if it does not compile; 0304-0310 stand alone.
+The PMU and CMU pages have holes that raise an external abort (fault_code 0x10): never sweep them, read named
+registers only (0306, 0307). Kernel log: SYSTEM is mmcblk0p21 on the J7 Prime (not p20 as on the A5).
+
+## iPhone 8 Plus root and identity (boards d21ap / d22ap)
+The iOS root is built from one iPhone's IPSW and the ADT must claim the same board: SpringBoard, MobileGestalt and the
+artwork look up `<board>.plist` and the `/product` node of exactly that device.
+- `ios-root` now defaults to iPhone10,2 (iPhone 8 Plus, board d21ap; 1080x1920 with a Home button, the closest match to
+  the J7 panel). `ipsw_device`/`board` can still select iPhone X (iPhone10,3 / d22ap). `tools/a5xelte-stage-ios-root.sh`
+  also moves the stock apps iOS parks in `/private/var/staged_system_apps` (Mail, Maps, Calendar, ...) into
+  `/Applications`, because iOS's own first-boot install of them fails here.
+- `j7-boot` takes `board` (default d21ap) and, in a private repository, downloads that IPSW's device tree and grafts its
+  real `/product` node into the ADT (`tools/mkadt_j7prime.py --board d21ap`). Without `/product`, Settings said "iPad" and
+  General > About had a blank model name.
+- Always flash a root and a boot image of the SAME board together. A D21AP boot image on an iPhone X root (or the
+  reverse) misses the board's plists.
+
+## GPU in user space: delivery path (0312, j7gpu-dylib, j7-push-lib)
+No SSH and an HFS+ root mean a library cannot just be copied to the phone, so (as in the Pixel repo) the root image
+reserves `/usr/lib/sweetgl.dylib` as a real 64 MiB file (marker `J7GLHOLD`, then zeros) and its on-disk extents are
+published with the ios-root release as `sweetgl-extents.txt`.
+1. Build the library: Actions > `j7gpu-dylib` (macOS runner) > artifact `sweetgl-dylib` (a 64 MiB padded, ad-hoc signed
+   `sweetgl.dylib`). Today it is `tools/j7gpu/j7gputest.c`; Mesa's Panfrost driver replaces it later under the same name.
+2. In TWRP, from the folder with adb: `python j7-push-lib.py sweetgl.dylib sweetgl-extents.txt` (only that file's blocks are
+   written, then read back and compared). No root reflash is needed for later library versions.
+3. Boot with `j7gpu=7 sweetenv=backboardd:DYLD_INSERT_LIBRARIES=/usr/lib/sweetgl.dylib` (kernel patch 0312 injects the
+   variable and answers dyld's AMFI policy question so it honours it). A placeholder that cannot be loaded is skipped.
+4. The library runs the checks of the kernel-side client selftest from inside backboardd and writes them to the kernel
+   log: look for `J7 G3D client: dylib: ... j7gputest PASSED`.
+
+## Galaxy J6 (j6lte)
+
+The same kernel boots a J6 far enough to show the Apple logo, but the J7 Prime scanout
+(1080×1920, stride 4320) is wrong for that panel and shears the frame. See
+`docs/j6lte-bringup.md`. `j7-boot` input `panel=j6lte` needs an A5XELTE kernel that
+includes patch `0313`.
