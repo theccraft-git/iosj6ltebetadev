@@ -30,7 +30,7 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  #include <kern/thread.h>
  #include <sys/proc.h>
  
-@@ -128,5 +133,82 @@
+@@ -128,5 +133,84 @@
  OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
  
 +#if defined(ARM64_BOARD_CONFIG_A5XELTE)
@@ -39,6 +39,8 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 + * J6 publishes 720x1480 stride 2880 in a5xelte-fbcon; disp0's canvas is the
 + * iPhone frame copied through fOffX/fOffY. Invalid nodes leave the fallback.
 + */
++extern "C" void a5xelte_panel_from_adt(uint32_t *width, uint32_t *height,
++    uint32_t *rowbytes, uint64_t *phys, uint32_t *logical_w, uint32_t *logical_h);
 +extern "C" void
 +a5xelte_panel_from_adt(uint32_t *width, uint32_t *height, uint32_t *rowbytes,
 +	uint64_t *phys, uint32_t *logical_w, uint32_t *logical_h)
@@ -127,16 +129,23 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
-@@ -449,6 +449,17 @@ SweetHIDTouch::start(IOService *provider)
+@@ -421,4 +421,9 @@
+ 
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++/* Linkage specifications are file scope only in this C++ dialect. */
++extern "C" void a5xelte_panel_from_adt(uint32_t *width, uint32_t *height,
++	uint32_t *rowbytes, uint64_t *phys, uint32_t *logical_w, uint32_t *logical_h);
++#endif
+ bool
+ SweetHIDTouch::start(IOService *provider)
+ {
+@@ -449,6 +454,14 @@ SweetHIDTouch::start(IOService *provider)
  #elif defined(ARM64_BOARD_CONFIG_A5XELTE)
 -	fPanelW = fLogicalW = 1080;
 -	fPanelH = fLogicalH = 1920;
 +	/* Same ADT nodes as AppleCLCD, so a 720-wide digitizer lines up with
 +	 * the center of the 1080x1920 canvas. J7 Prime's node is 1080x1920. */
 +	{
-+		extern "C" void a5xelte_panel_from_adt(uint32_t *width, uint32_t *height,
-+			uint32_t *rowbytes, uint64_t *phys, uint32_t *logical_w,
-+			uint32_t *logical_h);
 +		uint32_t pw = 1080, ph = 1920, lw = 1080, lh = 1920;
 +		a5xelte_panel_from_adt(&pw, &ph, NULL, NULL, &lw, &lh);
 +		fPanelW = (int)pw;
