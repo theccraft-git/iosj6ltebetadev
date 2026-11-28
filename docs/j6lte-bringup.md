@@ -96,13 +96,19 @@ Touch is a Zinitix BT532 at I2C6 `0x13890000`, 7-bit address `0x20`, on GPC2-0/1
 (pinctrl `0x139c0000`, function 2). The I2C6 clock is CMU_PERI `0x101f0000` gate
 `0x810` bit 19, plus the bus clock bit 3. The register sequence is the mainline one:
 vendor power-on (`0xc000`, `0xc004`, `0xc002`, `0xc001`), then resolution 720×1480 and
-the finger interrupt bits. Reported coordinates are panel pixels. SweetHID adds the
-same center-crop offset AppleCLCD uses, 180 and 220, so a point lines up with the
-1080×1920 iPhone frame.
+the finger interrupt bits.
 
-LDO34 (`vdd_ldo34`, 3.3 V) is the touch supply in the device tree and is not marked
-boot-on. This patch does not write the PMIC. If the controller does not ACK, the log
-line is `J6 TOUCH: no ACK from 0x20; LDO34 left off, PMIC not written`.
+The panel shows that scanout one pixel to one pixel. An earlier image kept the
+1080×1920 iPhone canvas and cropped it, which cut the ends off "slide to power off"
+and made the lock-screen clock look large.
+
+Touch coordinates are the panel's own pixels, and the presented size is the same
+720×1480, so a finger lines up with what is on screen.
+
+LDO34 (`vdd_ldo34`, 3.3 V, s2mpu05 register `0x50`) is the touch supply and is not
+marked boot-on. If the controller does not ACK, patch `0316` writes that one
+register so the rail is on at 3.3 V. It does not write a buck. `j6touch_pmic=0` skips
+the write. The log line is `J6 TOUCH: PMIC id … LDO34 …`.
 
 `j6hw=0` selects the J7 Prime drivers again. `j6keys=0` and `j6touch=0` disable one
 side. Same command line as the boot that reached the lock screen. Flash only BOOT.

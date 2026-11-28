@@ -7,10 +7,10 @@ at the same 0x67000000. A 4320-byte row read back 2880 bytes at a time
 shears the frame: lines across the panel, a stretched Apple logo, and that
 logo a second time where the next row starts inside the previous one.
 
-a5xelte-fbcon is the scanout. disp0 canvas-width/height stays the iPhone 8
-Plus frame (1080x1920). present() already crops with fOffX/fOffY, so the
-panel shows the center of that frame one pixel to one pixel. The J7 Prime
-ADT has the same numbers for both, so its offsets stay 0.
+a5xelte-fbcon is the scanout, and that size is also what userland draws.
+A 1080x1920 canvas on the 720x1480 panel cropped the sides (the power-off
+slider read "slic" / "wer off"). The J7 Prime scanout is already 1080x1920,
+so its offsets stay 0.
 
 The early assembly console still uses the compiled 1080 stride and is
 replaced once this path presents.
@@ -30,14 +30,14 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  #include <kern/thread.h>
  #include <sys/proc.h>
  
-@@ -128,5 +133,89 @@
+@@ -128,5 +133,78 @@
  OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
  
 +#if defined(ARM64_BOARD_CONFIG_A5XELTE)
 +/*
 + * S-Boot's scanout. The compiled 1080x1920 fallback is the J7 Prime.
-+ * J6 publishes 720x1480 stride 2880 in a5xelte-fbcon; disp0's canvas is the
-+ * iPhone frame copied through fOffX/fOffY. Invalid nodes leave the fallback.
++ * J6 publishes 720x1480 stride 2880 in a5xelte-fbcon, and that is the size
++ * userland draws. Invalid nodes leave the compiled 1080x1920 fallback.
 + */
 +extern "C" void a5xelte_panel_from_adt(uint32_t *width, uint32_t *height,
 +    uint32_t *rowbytes, uint64_t *phys, uint32_t *logical_w, uint32_t *logical_h);
@@ -92,21 +92,10 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 +	if (phys != NULL) {
 +		*phys = pa;
 +	}
-+	if (logical_w != NULL && logical_h != NULL &&
-+		SecureDTFindEntry("name", "disp0", &entry) == kSuccess) {
-+		uint32_t cw = 0, ch = 0;
-+		if (SecureDTGetProperty(entry, "canvas-width", (void const **)&val, &size) == kSuccess &&
-+			size >= 4) {
-+			cw = val[0];
-+		}
-+		if (SecureDTGetProperty(entry, "canvas-height", (void const **)&val, &size) == kSuccess &&
-+			size >= 4) {
-+			ch = val[0];
-+		}
-+		if (cw >= w && ch >= h && cw <= 4096 && ch <= 4096) {
-+			*logical_w = cw;
-+			*logical_h = ch;
-+		}
++	/* Draw at the scanout size. The larger canvas cropped this panel. */
++	if (logical_w != NULL && logical_h != NULL) {
++		*logical_w = w;
++		*logical_h = h;
 +	}
 +	if (!logged) {
 +		logged = 1;
@@ -148,8 +137,8 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
  #elif defined(ARM64_BOARD_CONFIG_A5XELTE)
 -	fPanelW = fLogicalW = 1080;
 -	fPanelH = fLogicalH = 1920;
-+	/* Same ADT nodes as AppleCLCD, so a 720-wide digitizer lines up with
-+	 * the center of the 1080x1920 canvas. J7 Prime's node is 1080x1920. */
++	/* Same nodes as AppleCLCD. The digitizer reports panel pixels and the
++	 * presented size is the scanout, so the offsets stay 0. */
 +	{
 +		uint32_t pw = 1080, ph = 1920, lw = 1080, lh = 1920;
 +		a5xelte_panel_from_adt(&pw, &ph, NULL, NULL, &lw, &lh);

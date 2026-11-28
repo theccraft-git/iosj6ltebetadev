@@ -209,7 +209,7 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +/*
 + * Galaxy J6 Zinitix BT532. I2C6 is the same S3C2440 block as the J7 Prime's
 + * I2C1, at 0x13890000, 7-bit address 0x20. Coordinates are panel pixels;
-+ * SweetHID adds the crop offset from patch 0313. No PMIC writes.
++ * SweetHID uses the same scanout size as AppleCLCD. LDO34 is separate.
 + */
 +#define J6T_CMU_PA   0x101f0000u
 +#define J6T_GATE_REG 0x0810u
