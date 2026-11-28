@@ -100,18 +100,21 @@ vendor power-on (`0xc000`, `0xc004`, `0xc002`, `0xc001`), then resolution 720×1
 the finger interrupt bits.
 
 A kernel that presented 720×1480 never drew the boot logo: that size is not an iPhone
-frame. The canvas stays 1080×1920. Patch `0317` scales it onto the 720-wide panel, so
-"slide to power off" fits and the lock-screen clock is smaller. Bars fill the extra
-panel height.
+frame. The canvas stays 1080×1920. Patch `0317` scales it onto the 720-wide panel.
+The phone confirmed that frame: it boots, the whole UI fits, and power, volume up
+and volume down work. Touch still does nothing. A boot with `j6touch_pmic=1`
+reached the lock screen, so the supply access did not freeze the machine.
 
 Touch coordinates are panel pixels. `0317` maps them through that same scale onto the
 iPhone frame.
 
 LDO34 (`vdd_ldo34`, 3.3 V, s2mpu05 register `0x50`) is the touch supply and is not
-marked boot-on. Patch `0316` can write that one register after the controller NACKs.
-It does not write a buck. The write is off unless the command line has `j6touch_pmic=1`,
-because a stuck read of HSI2C freezes the machine before the logo. The log line, when
-the write runs, is `J6 TOUCH: PMIC id … LDO34 …`.
+marked boot-on. Patch `0316` writes that one register before the first touch
+transaction. It does not write a buck. A boot with `j6touch_pmic=1` still had no touch. The old transfer gave up when
+the power-controller read failed, so the rail was never written, and the touch
+chip was only powered after it had already refused to answer. The rail is now
+enabled before the first touch transaction. `j6touch_pmic=0` skips the write.
+The log lines are `J6 TOUCH: PMIC id …` and `J6 TOUCH: LDO34 now …`.
 
 `j6hw=0` selects the J7 Prime drivers again. `j6keys=0` and `j6touch=0` disable one
 side. Same command line as the boot that reached the lock screen. Flash only BOOT.

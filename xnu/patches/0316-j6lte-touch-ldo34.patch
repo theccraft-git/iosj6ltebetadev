@@ -6,15 +6,15 @@ device tree names that supply vdd_ldo34 on the s2mpu05 at HSI2C0 0x10510000,
 address 0x66, and does not mark it boot-on. LDO34 is register 0x50: bits 7:6
 are the enable field and bits 5:0 are the selector. ldo3's range starts at
 1.8V in 25mV steps, so 3.3V is selector 60. This writes that one register
-and no buck. It runs only after the controller NACKs, and only when
-j6touch_pmic=1. A stuck read of this bus freezes the machine before the
-boot logo, so the write stays off otherwise. HSI2C timing is left as
-S-Boot programmed it.
+and no buck. The rail is turned on before the first touch transaction.
+j6touch_pmic=0 skips the write. A read of the controller is not allowed
+to skip that write: the previous sequence did, and the panel stayed dead.
+HSI2C timing is left as S-Boot programmed it.
 
 diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 --- a/bsd/dev/a5xelte_touch.c
 +++ b/bsd/dev/a5xelte_touch.c
-@@ -1680,6 +1680,140 @@ j6t_report(const uint8_t *ev)
+@@ -1680,6 +1680,141 @@ j6t_report(const uint8_t *ev)
  	return any;
  }
  
@@ -27,32 +27,10 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +#define J6_LDO34_REG 0x50u
 +
 +static bool
-+j6_hsi2c_wait(vm_offset_t io, uint32_t *stat)
++j6_hsi2c_msg(vm_offset_t io, bool read, uint8_t *buf, unsigned len, bool stop)
 +{
-+	for (unsigned n = 0; n < 20000; n++) {
-+		uint32_t s = a5touch_read(io, 0x24);
-+		if (s & ((1u << 8) | (1u << 9) | (1u << 10) | (1u << 11))) {
-+			*stat = s;
-+			a5touch_write(io, 0x24, s);
-+			return false;
-+		}
-+		if (s & (1u << 7)) {
-+			*stat = s;
-+			a5touch_write(io, 0x24, s);
-+			return true;
-+		}
-+		delay(5);
-+	}
-+	*stat = a5touch_read(io, 0x24);
-+	return false;
-+}
-+
-+static bool
-+j6_hsi2c_msg(vm_offset_t io, bool read, uint8_t *buf, unsigned len)
-+{
-+	uint32_t stat = 0;
 +	uint32_t ctl;
-+	uint32_t conf;
++	unsigned got = 0;
 +	if (len == 0 || len > 8) {
 +		return false;
 +	}
@@ -65,18 +43,16 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +		}
 +		delay(5);
 +	}
-+	stat = a5touch_read(io, 0x24);
-+	if (stat) {
-+		a5touch_write(io, 0x24, stat);
++	ctl = a5touch_read(io, 0x24);
++	if (ctl) {
++		a5touch_write(io, 0x24, ctl);
 +	}
 +	a5touch_write(io, 0x70, (uint32_t)J6_PMIC_ADDR << 10);
 +	ctl = a5touch_read(io, 0);
-+	ctl &= ~((1u << 6) | (1u << 7));
++	ctl &= ~((1u << 6) | (1u << 7) | (1u << 31));
 +	ctl |= (1u << 0) | (1u << 3);
 +	ctl |= read ? (1u << 6) : (1u << 7);
-+	conf = a5touch_read(io, 0x40) | (1u << 31);
-+	a5touch_write(io, 0x40, conf);
-+	a5touch_write(io, 0x08, 0xfu);
++	a5touch_write(io, 0, ctl);
 +	if (read) {
 +		a5touch_write(io, 4, (1u << 0) | (1u << 1) | (len << 4));
 +	} else {
@@ -85,29 +61,45 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +			a5touch_write(io, 0x34, buf[i]);
 +		}
 +	}
-+	a5touch_write(io, 0, ctl);
++	a5touch_write(io, 0x08, 0xfu);
++	a5touch_write(io, 0x40, a5touch_read(io, 0x40) | (1u << 31));
 +	a5touch_write(io, 0x20, (1u << 7) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11));
-+	a5touch_write(io, 0x44, len | (1u << 17) | (read ? (1u << 16) : 0u) | (1u << 31));
-+	if (!j6_hsi2c_wait(io, &stat)) {
-+		printf("J6 TOUCH: PMIC I2C failed stat=%#x\n", stat);
-+		return false;
-+	}
-+	if (read) {
-+		for (unsigned i = 0; i < len; i++) {
-+			buf[i] = (uint8_t)a5touch_read(io, 0x38);
++	a5touch_write(io, 0x44, len | (stop ? (1u << 17) : 0u) |
++	    (read ? (1u << 16) : 0u) | (1u << 31));
++	for (unsigned n = 0; n < 20000; n++) {
++		uint32_t s = a5touch_read(io, 0x24);
++		if (s & ((1u << 8) | (1u << 9) | (1u << 10) | (1u << 11))) {
++			printf("J6 TOUCH: PMIC I2C failed stat=%#x\n", s);
++			a5touch_write(io, 0x24, s);
++			return false;
 +		}
++		if (read && got < len &&
++		    (s & ((1u << 1) | (1u << 6) | (1u << 7)))) {
++			while (got < len) {
++				buf[got++] = (uint8_t)a5touch_read(io, 0x38);
++			}
++		}
++		if ((s & (1u << 7)) && (!read || got == len)) {
++			a5touch_write(io, 0x24, s);
++			return true;
++		}
++		if (s) {
++			a5touch_write(io, 0x24, s & ~(1u << 7));
++		}
++		delay(5);
 +	}
-+	return true;
++	printf("J6 TOUCH: PMIC I2C timeout\n");
++	return false;
 +}
 +
 +static bool
 +j6_pmic_read(vm_offset_t io, uint8_t reg, uint8_t *val)
 +{
 +	uint8_t b = reg;
-+	if (!j6_hsi2c_msg(io, false, &b, 1)) {
++	if (!j6_hsi2c_msg(io, false, &b, 1, false)) {
 +		return false;
 +	}
-+	return j6_hsi2c_msg(io, true, val, 1);
++	return j6_hsi2c_msg(io, true, val, 1, true);
 +}
 +
 +static bool
@@ -116,7 +108,7 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +	uint8_t b[2];
 +	b[0] = reg;
 +	b[1] = val;
-+	return j6_hsi2c_msg(io, false, b, 2);
++	return j6_hsi2c_msg(io, false, b, 2, true);
 +}
 +
 +/* s2mpu05 LDO34, touch vdd. 0xC0 enables, 0x3C is 3.3V. No buck writes. */
@@ -127,7 +119,7 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +	uint8_t id = 0;
 +	uint8_t cur = 0;
 +	uint8_t want;
-+	int allow = 0;
++	int allow = 1;
 +	uint32_t timeout;
 +	(void)PE_parse_boot_argn("j6touch_pmic", &allow, sizeof(allow));
 +	if (!allow) {
@@ -140,16 +132,25 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +	}
 +	timeout = a5touch_read(io, 0x48);
 +	a5touch_write(io, 0x48, timeout & ~(1u << 31));
++	want = (uint8_t)(0xc0u | 0x3cu);
 +	if (!j6_pmic_read(io, 0, &id) || !j6_pmic_read(io, J6_LDO34_REG, &cur)) {
-+		printf("J6 TOUCH: PMIC read failed id=%#x\n", id);
++		printf("J6 TOUCH: PMIC read failed id=%#x, writing LDO34 %#x\n",
++		    id, want);
++	} else {
++		printf("J6 TOUCH: PMIC id %#x LDO34 %#x -> %#x\n", id, cur, want);
++		if (cur == want) {
++			return true;
++		}
++	}
++	if (!j6_pmic_write(io, J6_LDO34_REG, want)) {
++		printf("J6 TOUCH: LDO34 write failed\n");
 +		return false;
 +	}
-+	want = (uint8_t)(0xc0u | 0x3cu);
-+	printf("J6 TOUCH: PMIC id %#x LDO34 %#x -> %#x\n", id, cur, want);
-+	if (cur == want) {
-+		return true;
++	cur = 0;
++	if (j6_pmic_read(io, J6_LDO34_REG, &cur)) {
++		printf("J6 TOUCH: LDO34 now %#x\n", cur);
 +	}
-+	return j6_pmic_write(io, J6_LDO34_REG, want);
++	return true;
 +}
 +
  static bool
@@ -160,13 +161,13 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
  	    a5touch_read(j6t_i2c, 0), a5touch_read(j6t_i2c, 4));
  	j7t_sleep_ms(15);
 -	return j6t_bringup();
++	if (j6t_ldo34_enable()) {
++		j7t_sleep_ms(50);
++	}
 +	if (j6t_bringup()) {
 +		return true;
 +	}
-+	if (!j6t_ldo34_enable()) {
-+		return false;
-+	}
-+	j7t_sleep_ms(20);
++	j7t_sleep_ms(50);
 +	return j6t_bringup();
  }
  
