@@ -37,10 +37,11 @@ for this codename, not from a register dump of this handset. If a build with pat
 and `--panel j6lte` still shears, the stride on that firmware is the value to measure.
 
 iOS keeps rendering the iPhone 8 Plus canvas, 1080×1920, because that is the root this
-boot image is built for (`d21ap`). The panel shows the center 720×1480 of that frame,
-one canvas pixel per panel pixel (`fOffX` 180, `fOffY` 220). The logo sits in that center,
-so it should appear once, without stretch. The home screen is the middle of an iPhone 8
-Plus layout, with the left and right edges cropped.
+boot image is built for (`d21ap`). UIKit has no layout for 720×1480, and a kernel that
+reported that size left the loader text on screen and never drew the boot logo. Patch
+`0317` scales the 1080×1920 frame down to the panel width (two thirds) so the whole
+frame fits, with black bars above and below. The J7 Prime scanout is already 1080×1920,
+so that path does not scale.
 
 ## Build
 
@@ -48,7 +49,7 @@ The logo is copied by `AppleCLCD`, which used to ignore the device tree and use 
 compiled 1080×1920 size. Patch `0313` reads `a5xelte-fbcon` (the scanout) and `disp0`
 canvas. A boot image built from an older kernel still draws the logo at 1080.
 
-1. Actions > xnu, `machine_config` A5XELTE, from a tree that contains `0313`, `0314` and `0315`.
+1. Actions > xnu, `machine_config` A5XELTE, from a tree that contains `0313`, `0314`, `0315`, `0316` and `0317`.
 2. Actions > j7-boot with that run id and `panel` = `j6lte`. The artifact is `j6-xnu-boot`.
 3. Flash only BOOT, the same way as the J7 Prime image.
 
@@ -98,17 +99,19 @@ Touch is a Zinitix BT532 at I2C6 `0x13890000`, 7-bit address `0x20`, on GPC2-0/1
 vendor power-on (`0xc000`, `0xc004`, `0xc002`, `0xc001`), then resolution 720×1480 and
 the finger interrupt bits.
 
-The panel shows that scanout one pixel to one pixel. An earlier image kept the
-1080×1920 iPhone canvas and cropped it, which cut the ends off "slide to power off"
-and made the lock-screen clock look large.
+A kernel that presented 720×1480 never drew the boot logo: that size is not an iPhone
+frame. The canvas stays 1080×1920. Patch `0317` scales it onto the 720-wide panel, so
+"slide to power off" fits and the lock-screen clock is smaller. Bars fill the extra
+panel height.
 
-Touch coordinates are the panel's own pixels, and the presented size is the same
-720×1480, so a finger lines up with what is on screen.
+Touch coordinates are panel pixels. `0317` maps them through that same scale onto the
+iPhone frame.
 
 LDO34 (`vdd_ldo34`, 3.3 V, s2mpu05 register `0x50`) is the touch supply and is not
-marked boot-on. If the controller does not ACK, patch `0316` writes that one
-register so the rail is on at 3.3 V. It does not write a buck. `j6touch_pmic=0` skips
-the write. The log line is `J6 TOUCH: PMIC id … LDO34 …`.
+marked boot-on. Patch `0316` can write that one register after the controller NACKs.
+It does not write a buck. The write is off unless the command line has `j6touch_pmic=1`,
+because a stuck read of HSI2C freezes the machine before the logo. The log line, when
+the write runs, is `J6 TOUCH: PMIC id … LDO34 …`.
 
 `j6hw=0` selects the J7 Prime drivers again. `j6keys=0` and `j6touch=0` disable one
 side. Same command line as the boot that reached the lock screen. Flash only BOOT.

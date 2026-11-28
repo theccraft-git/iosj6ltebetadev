@@ -7,10 +7,10 @@ at the same 0x67000000. A 4320-byte row read back 2880 bytes at a time
 shears the frame: lines across the panel, a stretched Apple logo, and that
 logo a second time where the next row starts inside the previous one.
 
-a5xelte-fbcon is the scanout, and that size is also what userland draws.
-A 1080x1920 canvas on the 720x1480 panel cropped the sides (the power-off
-slider read "slic" / "wer off"). The J7 Prime scanout is already 1080x1920,
-so its offsets stay 0.
+a5xelte-fbcon is the scanout. Userland still draws the iPhone frame from
+disp0: 720x1480 is not a size UIKit has a layout for, and reporting it
+left the loader on screen with no boot logo. The J7 Prime scanout is
+already 1080x1920, so that board is unchanged.
 
 The early assembly console still uses the compiled 1080 stride and is
 replaced once this path presents.
@@ -30,14 +30,14 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  #include <kern/thread.h>
  #include <sys/proc.h>
  
-@@ -128,5 +133,78 @@
+@@ -128,5 +133,92 @@
  OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
  
 +#if defined(ARM64_BOARD_CONFIG_A5XELTE)
 +/*
 + * S-Boot's scanout. The compiled 1080x1920 fallback is the J7 Prime.
-+ * J6 publishes 720x1480 stride 2880 in a5xelte-fbcon, and that is the size
-+ * userland draws. Invalid nodes leave the compiled 1080x1920 fallback.
++ * J6 publishes 720x1480 stride 2880 in a5xelte-fbcon. Userland keeps the
++ * disp0 iPhone frame. Invalid nodes leave the compiled 1080x1920 fallback.
 + */
 +extern "C" void a5xelte_panel_from_adt(uint32_t *width, uint32_t *height,
 +    uint32_t *rowbytes, uint64_t *phys, uint32_t *logical_w, uint32_t *logical_h);
@@ -92,10 +92,24 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 +	if (phys != NULL) {
 +		*phys = pa;
 +	}
-+	/* Draw at the scanout size. The larger canvas cropped this panel. */
++	/*
++	 * iPhone frame from disp0. A 720x1480 mode has no UIKit layout, so the
++	 * boot logo never replaces the loader.
++	 */
 +	if (logical_w != NULL && logical_h != NULL) {
-+		*logical_w = w;
-+		*logical_h = h;
++		uint32_t cw = 1080, ch = 1920;
++		if (SecureDTFindEntry("name", "disp0", &entry) == kSuccess) {
++			if (SecureDTGetProperty(entry, "canvas-width", (void const **)&val, &size) == kSuccess &&
++			    size >= 4 && val[0] >= 16 && val[0] <= 4096) {
++				cw = val[0];
++			}
++			if (SecureDTGetProperty(entry, "canvas-height", (void const **)&val, &size) == kSuccess &&
++			    size >= 4 && val[0] >= 16 && val[0] <= 4096) {
++				ch = val[0];
++			}
++		}
++		*logical_w = cw;
++		*logical_h = ch;
 +	}
 +	if (!logged) {
 +		logged = 1;
@@ -137,8 +151,8 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
  #elif defined(ARM64_BOARD_CONFIG_A5XELTE)
 -	fPanelW = fLogicalW = 1080;
 -	fPanelH = fLogicalH = 1920;
-+	/* Same nodes as AppleCLCD. The digitizer reports panel pixels and the
-+	 * presented size is the scanout, so the offsets stay 0. */
++	/* Same nodes as AppleCLCD. Panel pixels, iPhone frame. The fit path
++	 * maps a finger onto that frame. */
 +	{
 +		uint32_t pw = 1080, ph = 1920, lw = 1080, lh = 1920;
 +		a5xelte_panel_from_adt(&pw, &ph, NULL, NULL, &lw, &lh);

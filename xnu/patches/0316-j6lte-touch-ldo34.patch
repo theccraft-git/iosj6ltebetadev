@@ -6,8 +6,10 @@ device tree names that supply vdd_ldo34 on the s2mpu05 at HSI2C0 0x10510000,
 address 0x66, and does not mark it boot-on. LDO34 is register 0x50: bits 7:6
 are the enable field and bits 5:0 are the selector. ldo3's range starts at
 1.8V in 25mV steps, so 3.3V is selector 60. This writes that one register
-and no buck. It runs only after the controller NACKs, and j6touch_pmic=0
-skips it. HSI2C timing is left as S-Boot programmed it.
+and no buck. It runs only after the controller NACKs, and only when
+j6touch_pmic=1. A stuck read of this bus freezes the machine before the
+boot logo, so the write stays off otherwise. HSI2C timing is left as
+S-Boot programmed it.
 
 diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 --- a/bsd/dev/a5xelte_touch.c
@@ -125,7 +127,7 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +	uint8_t id = 0;
 +	uint8_t cur = 0;
 +	uint8_t want;
-+	int allow = 1;
++	int allow = 0;
 +	uint32_t timeout;
 +	(void)PE_parse_boot_argn("j6touch_pmic", &allow, sizeof(allow));
 +	if (!allow) {

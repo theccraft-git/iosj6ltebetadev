@@ -1,0 +1,150 @@
+From: j6lte display
+Subject: j6lte: scale the iPhone frame to the panel width
+
+The 1080x1920 frame cropped to the center of the 720x1480 panel, so the
+power-off slider lost both ends. Reporting 720x1480 to userland instead
+left the loader up, because UIKit has no layout for that size. This keeps
+the iPhone frame and scales it down to the panel width. 1920*720/1080 is
+1280, so the extra panel rows stay black. The J7 Prime frame already
+matches its scanout, and this path does not run there.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -139,3 +139,4 @@ public:
+ 	int32_t       fOffX, fOffY;             /* logical origin of the panel */
+ 	bool          fScaled;                  /* sweetfb_scale: logical = 2/3 panel, x1.5 */
++	bool          fFit;                     /* logical frame scaled down to the panel width */
+ 	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
+@@ -145,4 +146,6 @@ public:
+ 	uint64_t present(const uint8_t *rec);
+ 	uint64_t scaledCopy(uintptr_t src, uint32_t srcRowBytes, int32_t dx, int32_t dy,
+ 	    int32_t w, int32_t h);
++	uint64_t fitCopy(uintptr_t src, uint32_t srcRowBytes, int32_t dx, int32_t dy,
++	    int32_t w, int32_t h);
+ };
+@@ -206,4 +209,7 @@ AppleCLCD::start(IOService *provider)
+ #endif
+-	fOffX = fScaled ? 0 : (int32_t)(fLogicalW - fWidth) / 2;
+-	fOffY = fScaled ? 0 : (int32_t)(fLogicalH - fHeight) / 2;
++	/* A smaller panel shows the whole iPhone frame, scaled to the width. */
++	fFit = !fScaled && fWidth > 0 && fLogicalW > fWidth && fLogicalH > fHeight &&
++	    fLogicalH * fWidth / fLogicalW <= fHeight;
++	fOffX = (fScaled || fFit) ? 0 : (int32_t)(fLogicalW - fWidth) / 2;
++	fOffY = (fScaled || fFit) ? 0 : (int32_t)(fLogicalH - fHeight) / 2;
+ 	fLock = IOLockAlloc();
+@@ -226,2 +235,10 @@ AppleCLCD::start(IOService *provider)
+ 	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
++	if (fFit && fPixels != 0) {
++		for (uint32_t y = 0; y < fHeight; y++) {
++			uint32_t *row = (uint32_t *)(fPixels + (uint64_t)y * fRowBytes);
++			for (uint32_t x = 0; x < fWidth; x++) {
++				row[x] = 0;
++			}
++		}
++	}
+ 	fWorkLoop = IOWorkLoop::workLoop();
+@@ -439,5 +453,60 @@ AppleCLCD::swap(const uint8_t *rec)
+ 	return (uint64_t)pw * (uint64_t)(py1 - py0) * 4;
+ }
+ 
++/*
++ * fFit: one logical pixel becomes fWidth/fLogicalW of a panel pixel, nearest.
++ * The frame is centered vertically. src is the top-left of the logical rect
++ * (dx, dy, w, h). Called only from present().
++ */
++uint64_t
++AppleCLCD::fitCopy(uintptr_t src, uint32_t srcRowBytes, int32_t dx, int32_t dy,
++    int32_t w, int32_t h)
++{
++	uint32_t content = fLogicalH * fWidth / fLogicalW;
++	int32_t bar = (int32_t)(fHeight - content) / 2;
++	int32_t x0, x1, y0, y1;
++	uint64_t n = 0;
++	if (w <= 0 || h <= 0 || content == 0 || fLogicalW == 0) {
++		return 0;
++	}
++	x0 = (int32_t)((uint64_t)dx * fWidth / fLogicalW);
++	x1 = (int32_t)((uint64_t)(dx + w) * fWidth / fLogicalW);
++	y0 = (int32_t)((uint64_t)dy * content / fLogicalH) + bar;
++	y1 = (int32_t)((uint64_t)(dy + h) * content / fLogicalH) + bar;
++	if (x0 < 0) {
++		x0 = 0;
++	}
++	if (x1 > (int32_t)fWidth) {
++		x1 = (int32_t)fWidth;
++	}
++	if (y0 < bar) {
++		y0 = bar;
++	}
++	if (y1 > bar + (int32_t)content) {
++		y1 = bar + (int32_t)content;
++	}
++	for (int32_t py = y0; py < y1; py++) {
++		int32_t sy = (py - bar) * (int32_t)fLogicalH / (int32_t)content;
++		int32_t ry = sy - dy;
++		uint32_t *out;
++		const uint32_t *in;
++		if (ry < 0 || ry >= h || sy < 0) {
++			continue;
++		}
++		out = (uint32_t *)(fPixels + (uint64_t)py * fRowBytes);
++		in = (const uint32_t *)(src + (uint64_t)ry * srcRowBytes);
++		for (int32_t px = x0; px < x1; px++) {
++			int32_t sx = (int32_t)((uint64_t)px * fLogicalW / fWidth);
++			int32_t rx = sx - dx;
++			if (rx < 0 || rx >= w) {
++				continue;
++			}
++			out[px] = in[rx];
++			n++;
++		}
++	}
++	return n * 4;
++}
++
+ uint64_t
+ AppleCLCD::present(const uint8_t *rec)
+@@ -561,5 +615,5 @@ AppleCLCD::present(const uint8_t *rec)
+ 		/* Scaled, dx/dy/w/h stay logical: clip to the logical display. */
+-		int32_t limitW = (int32_t)(fScaled ? fLogicalW : fWidth);
+-		int32_t limitH = (int32_t)(fScaled ? fLogicalH : fHeight);
++		int32_t limitW = (int32_t)((fScaled || fFit) ? fLogicalW : fWidth);
++		int32_t limitH = (int32_t)((fScaled || fFit) ? fLogicalH : fHeight);
+ 		if (w > limitW - dx) {
+ 			w = limitW - dx;
+@@ -576,5 +630,8 @@ AppleCLCD::present(const uint8_t *rec)
+ 		if (src != 0 && bpe == 4 && fScaled) {
+ 			copied += scaledCopy(src + s->offset + (uint64_t)sy * s->bytesPerRow + (uint64_t)sx * 4,
+ 			    s->bytesPerRow, dx, dy, w, h);
++		} else if (src != 0 && bpe == 4 && fFit) {
++			copied += fitCopy(src + s->offset + (uint64_t)sy * s->bytesPerRow + (uint64_t)sx * 4,
++			    s->bytesPerRow, dx, dy, w, h);
+ 		} else if (src != 0 && bpe == 4) {
+ 			copied += (uint64_t)w * (uint64_t)h * 4;
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -440,3 +440,8 @@ SweetHIDTouch::start(IOService *provider)
+ 	fOffX = (fLogicalW - fPanelW) / 2;
+ 	fOffY = (fLogicalH - fPanelH) / 2;
++	/* Fitted panel: present() scales the whole frame, so there is no crop. */
++	if (fPanelW > 0 && fPanelW < fLogicalW && fPanelH < fLogicalH) {
++		fOffX = 0;
++		fOffY = 0;
++	}
+ 	/* The digitizer covers the main display (backboardd maps it 1:1). */
+@@ -454,5 +459,13 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 	IOLockLock(fLock);
+ 	bool was = fDown[finger];
++	if (fPanelW > 0 && fPanelW < fLogicalW && fPanelH > 0 && fPanelH < fLogicalH) {
++		int content = fLogicalH * fPanelW / fLogicalW;
++		int bar = (fPanelH - content) / 2;
++		if (content > 0 && y >= bar && y < bar + content) {
++			x = x * fLogicalW / fPanelW;
++			y = (y - bar) * fLogicalH / content;
++		}
++	}
+ 	/* Panel pixels -> the presented 1125x2436 display (SweetFramebuffer.cpp). */
+ 	IOFixed nx = (IOFixed)(((int64_t)(x + fOffX) << 16) / fLogicalW);
+ 	IOFixed ny = (IOFixed)(((int64_t)(y + fOffY) << 16) / fLogicalH);
