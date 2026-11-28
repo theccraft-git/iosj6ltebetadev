@@ -18,6 +18,11 @@ device-tree results with `kSuccess`. `0313` compared them with `0`. In this XNU
 `kSuccess` is 1 and `kIterationDone` is 0, so `AppleCLCD` threw the scanout away and
 kept the compiled 1080×1920 stride of 4320.
 
+A kernel with that comparison fixed then drew one Apple logo and a lock screen at
+the right size and position. Power, volume and touch did nothing on that boot.
+The command line still has `j7hw=1`, and that path starts the J7 Prime key and
+touch drivers.
+
 ## Scanout
 
 Upstream `exynos7870-j6lte` describes the bootloader framebuffer S-Boot leaves running:
@@ -43,7 +48,7 @@ The logo is copied by `AppleCLCD`, which used to ignore the device tree and use 
 compiled 1080×1920 size. Patch `0313` reads `a5xelte-fbcon` (the scanout) and `disp0`
 canvas. A boot image built from an older kernel still draws the logo at 1080.
 
-1. Actions > xnu, `machine_config` A5XELTE, from a tree that contains `0313`.
+1. Actions > xnu, `machine_config` A5XELTE, from a tree that contains `0313`, `0314` and `0315`.
 2. Actions > j7-boot with that run id and `panel` = `j6lte`. The artifact is `j6-xnu-boot`.
 3. Flash only BOOT, the same way as the J7 Prime image.
 
@@ -66,11 +71,37 @@ That is `a5xelte_touch_probe()`. It is the A5 (Exynos 7580) pin dump, on by defa
 
 The J7 Prime image that reached the logo on this phone used `j7hw=1` (with `j7gpu=7` and `rd=emmcroot0 emmcroot=USERDATA emmcwrite=1`). `j7hw=1` returns before the CMU read, so that image did not take this abort. The abort matches a boot whose arguments left `j7hw` unset, which is the short command line the workflow used to default to.
 
-A `panel=j6lte` image now carries the J7 Prime command line and adds `a5touchprobe=0`, so the read stays off even if `j7hw` is removed. `emmcroot=USERDATA` selects the GPT partition by name and writes only inside it, the same as on the J7 Prime. Patch `0314` also leaves the probe off when the device tree says `samsung,exynos7870`, unless `a5touchprobe=1` is set. The kernel that already reached the logo honors both boot arguments, so this panic does not need a new kernel. The unstretched logo still needs patch `0313` in the kernel. `j7hw=1` still starts the J7 Prime touch driver; this phone's controller is a different part, and that driver stops when the controller does not answer.
+A `panel=j6lte` image now carries the J7 Prime command line and adds `a5touchprobe=0`, so the read stays off even if `j7hw` is removed. `emmcroot=USERDATA` selects the GPT partition by name and writes only inside it, the same as on the J7 Prime. Patch `0314` also leaves the probe off when the device tree says `samsung,exynos7870`, unless `a5touchprobe=1` is set.
 
-## Not this step
+## Keys and touch
 
-The J6 touch controller is a Zinitix BT532 (720×1480), not the J7 Prime part. Patch `0313`
-makes the digitizer coordinates use the same crop as the panel, but it does not probe that
-controller. Partition numbers are not the J7 Prime map. Do not write anything except BOOT
-until those are checked on the phone.
+`j7hw=1` stays on the command line. On a boot image whose root compatible contains
+`samsung,j6lte`, patch `0315` does not start the J7 Prime input drivers.
+
+Keys are read from the ALIVE block at `0x139f0000`. The mainline `exynos7870-j6lte`
+gpio-keys node, and the pinctrl bank table for this SoC, put them at GPA0 `0x40` and
+GPA2 `0x80`:
+
+- power, GPA0-0, active low, `sweet_hid_key` 0
+- volume up, GPA2-0, active low, `sweet_hid_key` 1
+- volume down, GPA2-1, active low, `sweet_hid_key` 2
+
+That device tree has no home gpio. The J7 scanner required GPA1-7 as well, so on this
+phone it matched no layout and reported nothing. The J6 path only arms the three pins,
+and only when each one is already an input (`j6keys_force=1` skips that check).
+
+Touch is a Zinitix BT532 at I2C6 `0x13890000`, 7-bit address `0x20`, on GPC2-0/1
+(pinctrl `0x139c0000`, function 2). The I2C6 clock is CMU_PERI `0x101f0000` gate
+`0x810` bit 19, plus the bus clock bit 3. The register sequence is the mainline one:
+vendor power-on (`0xc000`, `0xc004`, `0xc002`, `0xc001`), then resolution 720×1480 and
+the finger interrupt bits. Reported coordinates are panel pixels. SweetHID adds the
+same center-crop offset AppleCLCD uses, 180 and 220, so a point lines up with the
+1080×1920 iPhone frame.
+
+LDO34 (`vdd_ldo34`, 3.3 V) is the touch supply in the device tree and is not marked
+boot-on. This patch does not write the PMIC. If the controller does not ACK, the log
+line is `J6 TOUCH: no ACK from 0x20; LDO34 left off, PMIC not written`.
+
+`j6hw=0` selects the J7 Prime drivers again. `j6keys=0` and `j6touch=0` disable one
+side. Same command line as the boot that reached the lock screen. Flash only BOOT.
+Partition numbers are still not the J7 Prime map.
