@@ -30,7 +30,7 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  #include <kern/thread.h>
  #include <sys/proc.h>
  
-@@ -128,5 +133,84 @@
+@@ -128,5 +133,89 @@
  OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
  
 +#if defined(ARM64_BOARD_CONFIG_A5XELTE)
@@ -59,18 +59,23 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 +	w = *width;
 +	h = *height;
 +	stride = rowbytes != NULL ? *rowbytes : w * 4;
-+	if (SecureDTFindEntry("name", "a5xelte-fbcon", &entry) != 0 ||
-+		SecureDTGetProperty(entry, "reg", (void const **)&reg, &size) != 0 ||
++	/*
++	 * kSuccess is 1 in this XNU (kIterationDone is 0). Comparing against 0
++	 * made every lookup look failed, so AppleCLCD kept the compiled
++	 * 1080x1920 stride 4320 and the panel showed the frame twice.
++	 */
++	if (SecureDTFindEntry("name", "a5xelte-fbcon", &entry) != kSuccess ||
++		SecureDTGetProperty(entry, "reg", (void const **)&reg, &size) != kSuccess ||
 +		size < 16) {
 +		return;
 +	}
-+	if (SecureDTGetProperty(entry, "width", (void const **)&val, &size) == 0 && size >= 4) {
++	if (SecureDTGetProperty(entry, "width", (void const **)&val, &size) == kSuccess && size >= 4) {
 +		w = val[0];
 +	}
-+	if (SecureDTGetProperty(entry, "height", (void const **)&val, &size) == 0 && size >= 4) {
++	if (SecureDTGetProperty(entry, "height", (void const **)&val, &size) == kSuccess && size >= 4) {
 +		h = val[0];
 +	}
-+	if (SecureDTGetProperty(entry, "stride", (void const **)&val, &size) == 0 && size >= 4) {
++	if (SecureDTGetProperty(entry, "stride", (void const **)&val, &size) == kSuccess && size >= 4) {
 +		stride = val[0];
 +	}
 +	pa = reg[0];
@@ -88,13 +93,13 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 +		*phys = pa;
 +	}
 +	if (logical_w != NULL && logical_h != NULL &&
-+		SecureDTFindEntry("name", "disp0", &entry) == 0) {
++		SecureDTFindEntry("name", "disp0", &entry) == kSuccess) {
 +		uint32_t cw = 0, ch = 0;
-+		if (SecureDTGetProperty(entry, "canvas-width", (void const **)&val, &size) == 0 &&
++		if (SecureDTGetProperty(entry, "canvas-width", (void const **)&val, &size) == kSuccess &&
 +			size >= 4) {
 +			cw = val[0];
 +		}
-+		if (SecureDTGetProperty(entry, "canvas-height", (void const **)&val, &size) == 0 &&
++		if (SecureDTGetProperty(entry, "canvas-height", (void const **)&val, &size) == kSuccess &&
 +			size >= 4) {
 +			ch = val[0];
 +		}

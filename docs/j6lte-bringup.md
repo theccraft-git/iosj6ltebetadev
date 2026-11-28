@@ -11,6 +11,13 @@ horizontal lines, the logo was stretched, and the logo appeared twice. That imag
 shape at the same physical address, so each displayed row starts in the middle of the
 previous one.
 
+Run 46121281360 (commit `44d7e47`) built patch `0313` and the `j6lte` boot image on
+top of it still reached the lock screen with a readable loader and boot terminal, and
+with two stretched copies of the logo and the lock screen. The text consoles compare
+device-tree results with `kSuccess`. `0313` compared them with `0`. In this XNU
+`kSuccess` is 1 and `kIterationDone` is 0, so `AppleCLCD` threw the scanout away and
+kept the compiled 1080×1920 stride of 4320.
+
 ## Scanout
 
 Upstream `exynos7870-j6lte` describes the bootloader framebuffer S-Boot leaves running:
