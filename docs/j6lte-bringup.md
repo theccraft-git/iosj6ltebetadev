@@ -75,6 +75,8 @@ A `panel=j6lte` image now carries the J7 Prime command line and adds `a5touchpro
 
 ## Keys and touch
 
+The first build of patch `0315` panicked with `esr 0x96000005` and `far 0`. That is a translation fault at address 0. `x0` and `x1` were 0 and `x2` was a stack slot, which is `SecureDTLookupEntry(NULL, NULL, &root)`. In xnu-8792 that function reads `pathName[0]` before it checks the pointer. The root entry is `SecureDTLookupEntry(NULL, "/", &root)`. The same call in `0314` had not run yet, because `j7hw=1` returned before it.
+
 `j7hw=1` stays on the command line. On a boot image whose root compatible contains
 `samsung,j6lte`, patch `0315` does not start the J7 Prime input drivers.
 

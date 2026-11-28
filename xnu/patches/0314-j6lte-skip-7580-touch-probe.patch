@@ -24,7 +24,7 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +#include <pexpert/device_tree.h>
  
  extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
-@@ -1229,8 +1230,49 @@ j7prime_touch_start(void)
+@@ -1229,8 +1230,50 @@ j7prime_touch_start(void)
  		printf("J7 TOUCH: thread start failed\n");
  	}
  }
@@ -43,7 +43,8 @@ diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
 +	unsigned int i = 0;
 +	static char const mark[] = "samsung,exynos7870";
 +
-+	if (SecureDTLookupEntry(NULL, NULL, &root) != kSuccess || root == NULL) {
++	/* A NULL path is dereferenced. "/" is the root. */
++	if (SecureDTLookupEntry(NULL, "/", &root) != kSuccess || root == NULL) {
 +		return 0;
 +	}
 +	if (SecureDTGetProperty(root, "compatible", (void const **)&compat, &size) != kSuccess ||
